@@ -251,6 +251,8 @@ The table below describes all the options.
 | statement_poll_interval	              | Interval in seconds between polls for statement completion. Must be >= 1. Default `1.0`.        |no|
 | boto_retry_mode	                      | The botocore retry mode used by the adapter's AWS clients and by the boto3 clients created inside the Glue session. One of `legacy`, `standard` or `adaptive`. Default `adaptive`, which adds client-side throttling and is the most resilient to `ThrottlingException`. |no|
 | boto_retry_max_attempts	              | The maximum number of attempts botocore makes per AWS API call. Must be greater than 0. Default `10`. Increase this if you still see `ThrottlingException` / `Rate exceeded` errors on Glue APIs. |no|
+| packages	                      | Python packages to install in the session (sets `--additional-python-modules`). A list or a comma-separated string. Ex: `pandas==2.2.0,scikit-learn`. Can also be set per Python model with `dbt.config(packages=[...])`. | no        |
+| packages_strategy	                      | How `packages` combines with `--additional-python-modules` from `default_arguments`. `merge` (default): both lists are used, and if the same package is in both, the version from `packages` wins. `override`: `packages` replaces the list from `default_arguments`. Can also be set per Python model with `dbt.config(packages_strategy=...)`. | no        |
 
 ## Configs
 
@@ -456,6 +458,42 @@ Python models support the same configuration options as regular models, plus som
 | `incremental_strategy` | Strategy for incremental models | `merge` |
 | `unique_key` | Unique key for merge operations | `['id']` |
 | `partition_by` | Partition columns | `['date_column']` |
+| `packages` | Python packages to install in the Glue session (see [Installing Python packages](#installing-python-packages)) | `['pandas==2.2.0', 'scikit-learn']` |
+| `packages_strategy` | How `packages` combines with `--additional-python-modules` from `default_arguments`: `merge` or `override` | `merge` |
+| `worker_type`, `workers`, `glue_version`, `idle_timeout`, `connections`, `conf`, `extra_py_files`, `extra_jars`, `default_arguments`, `datalake_formats` | Override the profile's Glue session settings for this model only | `worker_type='G.2X'` |
+
+### Installing Python packages
+
+Packages are installed through Glue's `--additional-python-modules` job argument. You can set them in your profile or per model:
+
+```yaml
+# profiles.yml
+packages: "pandas==2.2.0,scikit-learn"   # list or comma-separated string
+```
+
+```python
+def model(dbt, spark):
+    dbt.config(materialized='python_model', file_format='iceberg', packages=['pandas==2.2.0', 'scikit-learn'])
+    ...
+```
+
+If `default_arguments` also sets `--additional-python-modules`, `packages_strategy` decides how the two combine:
+
+```yaml
+default_arguments: "--additional-python-modules=numpy,pandas==2.1.0"
+packages: "pandas==2.2.0,scikit-learn"
+```
+
+| `packages_strategy` | Resulting `--additional-python-modules` |
+|---------------------|-----------------------------------------|
+| `merge` (default) | `numpy,pandas==2.2.0,scikit-learn`: both lists are used; if a package is in both, the version from `packages` wins |
+| `override` | `pandas==2.2.0,scikit-learn`: `packages` replaces the list from `default_arguments` |
+
+If `packages` is empty, the list from `default_arguments` is used as is, whichever strategy you pick.
+
+Session settings set in `dbt.config()` only apply to that model. Other models in the run keep the profile's settings.
+
+**Note:** Packages are installed when a Glue session is created. If a model runs in a session that is reused (`glue_session_reuse`, `glue_session_id`, or a `group_session_id` shared with other models), its `packages` are not installed into that existing session.
 
 ### Limitations
 

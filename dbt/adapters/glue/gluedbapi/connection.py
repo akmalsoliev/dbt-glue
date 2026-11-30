@@ -1,5 +1,6 @@
 from dataclasses import dataclass
-from dbt import exceptions as dbterrors
+import re
+from typing import List, Optional
 import boto3
 from botocore.config import Config
 from botocore.exceptions import WaiterError
@@ -176,7 +177,7 @@ class GlueConnection:
 
         if self._create_session_config["default_arguments"] is not None:
             args.update(
-                self._string_to_dict(
+                self._parse_default_arguments(
                     self._create_session_config["default_arguments"].replace(" ", "")
                 )
             )
@@ -189,6 +190,14 @@ class GlueConnection:
 
         if self._create_session_config["extra_py_files"] is not None:
             args["--extra-py-files"] = f"{self._create_session_config['extra_py_files']}"
+
+        modules = self._resolve_python_modules(
+            args.get("--additional-python-modules"),
+            self._create_session_config["packages"],
+            self._create_session_config["packages_strategy"],
+        )
+        if modules:
+            args["--additional-python-modules"] = modules
 
         additional_args = {}
         additional_args["NumberOfWorkers"] = self._create_session_config["workers"]
@@ -211,7 +220,7 @@ class GlueConnection:
             }
 
         if self._create_session_config["tags"] is not None:
-            additional_args["Tags"] = self._string_to_dict(self._create_session_config["tags"])
+            additional_args["Tags"] = self._parse_tags(self._create_session_config["tags"])
 
         if self.credentials.datalake_formats is not None:
             args["--datalake-formats"] = f"{self.credentials.datalake_formats}"
@@ -466,16 +475,83 @@ class GlueConnection:
             self._session = response
             self._session_create_time = response.get("Session", {}).get("CreatedOn")
         except Exception as e:
-            logger.debug(f"set session ready error")
+            logger.debug("set session ready error")
             raise e
 
-    def _string_to_dict(self, value_to_convert):
-        value_in_dictionary = {}
-        for i in value_to_convert.split(","):
-            value_in_dictionary[i.split("=")[0].strip("'").replace('"', "")] = i.split("=")[
-                1
-            ].strip("\"'")
-        return value_in_dictionary
+    @staticmethod
+    def _package_name(requirement: str) -> str:
+        """`pandas==2.2.0` -> `pandas`, `Scikit_Learn>=1.0` -> `scikit-learn` (PEP 503)."""
+        name = re.split(r"[<>=!~;@\[\s]", requirement, maxsplit=1)[0]
+        return re.sub(r"[-_.]+", "-", name).lower()
+
+    @classmethod
+    def _resolve_python_modules(
+        cls,
+        from_default_arguments: Optional[str],
+        packages: Optional[List[str]],
+        strategy: str,
+    ) -> Optional[str]:
+        """Combine `--additional-python-modules` from default_arguments with `packages`.
+
+        merge:    union of both; when the same package appears in both, the entry
+                  from `packages` wins (so a model can pin a different version).
+        override: `packages` replaces default_arguments entirely, if set.
+        Returns None when there is nothing to install.
+        """
+
+        def clean(items: List[str]) -> List[str]:
+            return [i.strip() for i in items if i and i.strip()]
+
+        base = clean((from_default_arguments or "").split(","))
+        extra = clean(packages or [])
+
+        if not extra:
+            result = base
+        elif strategy == "override":
+            result = extra
+        else:
+            overridden = {cls._package_name(p) for p in extra}
+            result = [p for p in base if cls._package_name(p) not in overridden] + extra
+
+        # drop exact duplicates, keep order
+        result = list(dict.fromkeys(result))
+        return ",".join(result) or None
+
+    @staticmethod
+    def _strip_quotes(value: str) -> str:
+        return value.strip().strip("\"'")
+
+    def _parse_tags(self, value_to_convert: str) -> dict:
+        """Parse session tags in the documented `Key1=Value1,Key2=Value2` format."""
+        tags = {}
+        for pair in value_to_convert.split(","):
+            if not pair.strip():
+                continue
+            key, sep, value = pair.partition("=")
+            if not sep:
+                raise ValueError(f"Invalid tag '{pair.strip()}', expected Key=Value")
+            tags[self._strip_quotes(key)] = self._strip_quotes(value)
+        return tags
+
+    def _parse_default_arguments(self, value_to_convert: str) -> dict:
+        """Parse Glue job arguments: `--key=value,--other:value`.
+
+        Each argument starts with `--`, so arguments are only split on commas
+        followed by `--`. That keeps commas inside values intact
+        (`--additional-python-modules=numpy,pandas`). The separator between key
+        and value is the first `=` or `:`, so values may contain either
+        (`--spark-event-logs-path=s3://bucket/path`, `--conf=spark.a=b`).
+        """
+        arguments = {}
+        for part in re.split(r",\s*(?=['\"]?--)", value_to_convert.strip().rstrip(",")):
+            part = self._strip_quotes(part)
+            if not part:
+                continue
+            match = re.match(r"(--[^=:]+)[=:](.*)", part, re.DOTALL)
+            if not match:
+                raise ValueError(f"Invalid default argument '{part}', expected --key=value")
+            arguments[self._strip_quotes(match.group(1))] = self._strip_quotes(match.group(2))
+        return arguments
 
 
 # Injected into SQLPROXY_TEMPLATE. Separate so it can be rendered and tested on its own.
