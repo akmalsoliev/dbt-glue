@@ -5,6 +5,7 @@
 - Python models can now override Glue session settings with `dbt.config()`: `packages`, `packages_strategy`, `worker_type`, `workers`, `glue_version`, `idle_timeout`, `connections`, `conf`, `extra_py_files`, `extra_jars`, `default_arguments`, `datalake_formats`. Overrides only apply to that model and do not affect other models in the same run.
 - Fixed `default_arguments` parsing for values that contain commas or `=`, e.g. `--additional-python-modules=numpy,pandas` or `--conf=spark.sql.shuffle.partitions=10`. Both `--key=value` and `--key:value` are accepted.
 - A malformed session `tags` entry (missing `=`) now raises a clear error instead of an `IndexError`.
+- Added the `DBT_GLUE_SINGLE_SESSION` environment variable. When enabled, every node shares one glue session sized by the profile, and model meta session settings (`group_session_id`, `workers`, `glue_session_reuse`) are ignored.
 
 ## v1.12.4
 
